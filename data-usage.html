@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<!-- <script src="https://code.highcharts.com/highcharts.js"></script>  https://www.highcharts.com/blog/download/ -->
+
+<body>
+    <h2>Energy Usage</h2>   
+    <h3 id="date_header">Choose date</h3>
+    <div>
+        <input type="date" id="selected_date">
+    </div>
+    <div style="width: 100%; display: table;">
+        <div style="display: table-row; max-height:20vw">
+            <canvas id="data_usage" style="max-height:20vw"></canvas>
+        </div>
+        <div style="display: table-row; max-height:20vw">
+            <canvas id="usage_days" style="max-height:20vw"></canvas>
+            <canvas id="usage_total" style="max-height:20vw"></canvas>
+        </div>
+    </div>
+
+    <script>
+        const host = window.location.host;
+        let usage_chart = null;
+        let days_chart = null;
+        let total_chart = null;
+
+        function load_data(date){
+            console.log("loading data for "+date)
+
+            fetch('http://'+host+'/data?date='+date, {
+                method: "GET"
+            })
+            .then(result => {
+                return result.text();
+            })
+            .then(res => {
+                usage_chart = drawUsageChart(res);
+            })
+            .catch(err => { 
+                console.error("Error: "+err);
+            });
+
+            fetch('http://'+host+'/sum?date='+date, {
+                method: "GET"
+            })
+            .then(result => {
+                return result.text();
+            })
+            .then(res => {
+                days_chart = drawDaysChart(res);
+                total_chart = drawTotalChart(res);
+            })
+            .catch(err => { 
+                console.error("Error: "+err);
+            });
+        }
+
+        const selected_date = document.getElementById('selected_date');
+        selected_date.addEventListener('change', () => {
+            if (total_chart !== null) { total_chart.destroy(); }
+            if (days_chart !== null) { days_chart.destroy(); }
+            if (usage_chart !== null) { usage_chart.destroy(); }
+
+            load_data(selected_date.value);
+            document.getElementById('date_header').innerHTML = selected_date.value;
+        });
+        // selected_date.valueAsDate = new Date();
+        load_data("2025-06-27");
+    </script>
+</body>
+
+<script>
+const green = "#83cc54";
+const blue = "#2b5797";
+const orange = "#f9a825";
+const light_grey = "#cdcdcd";
+
+function drawUsageChart(usageValues) {
+    values = eval(usageValues)
+    // \(.Time),\(.ENERGY.TotalStartTime),\(.ENERGY.Power),\(.ENERGY.Total),\(.ENERGY.Yesterday),\(.ENERGY.Today)
+    times = [];
+    usages = [];
+    values.forEach(val => {
+        times.push(val[0]);
+        usages.push(val[1])
+    });
+
+    return new Chart("data_usage", {
+        type: "line",
+        data: {
+            labels: times,
+            datasets: [{
+                label: "Data Usage",
+                data: usages,
+                borderColor: green,
+                fill: true
+            }]
+        },
+        options: {
+            legend: { display: false },
+            title: {
+                display: true,
+                text: "Watts used today"
+            },
+            scales: {
+                y: {
+                    beginAtZero: true
+                }
+            }
+        }
+    });
+}
+
+function drawDaysChart(summaryValues) {
+    values = eval(summaryValues)
+    yesterday = values[0]*1000;
+    today = values[1]*1000;
+    var xValues = ["Yesterday", "Today"];
+    var yValues = [yesterday, today];
+
+    return new Chart("usage_days", {
+        type: "bar",
+        data: {
+            labels: xValues,
+            datasets: [{
+                label: "Yesterday vs today",
+                backgroundColor: [blue, orange],
+                data: yValues
+            }]
+        },
+        options: {
+            legend: { display: false },
+            title: {
+                display: true,
+                text: "Total data usage by days"
+            },
+            scales: {
+                y: {
+                    beginAtZero: true
+                }
+            }
+        }
+    });
+};
+
+function drawTotalChart(summaryValues) {
+    values = eval(summaryValues)
+    total = values[2]*1000;
+    return new Chart("usage_total", {
+        type: "bar",
+        data: {
+            labels: ["Total"],
+            datasets: [{
+                label: "Total",
+                backgroundColor: [light_grey],
+                data: [total]
+            }]
+        },
+        options: {
+            indexAxis: 'y',
+            plugins: {
+                legend: {
+                    display: false,
+                    position: 'right',
+                },
+                title: {
+                    display: true,
+                    text: "Total data usage since start: "+total
+                },
+            },
+            scales: {
+                y: {
+                    beginAtZero: true
+                }
+            }
+        }
+    });    
+};
+</script>
+
+</html>
