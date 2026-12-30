@@ -62,7 +62,7 @@
                                 <canvas id="usage_days" role="img" aria-label="Daily energy use in kilowatt-hours over the last five days"></canvas>
                             </div>
                             <div class="border-top mt-3 pt-3">
-                                <div class="small text-body-secondary">Total energy since monitoring began</div>
+                                <div class="small text-body-secondary">Recorded energy over the last 5 days</div>
                                 <p class="fs-4 fw-semibold mb-0" id="usage_total"></p>
                             </div>
                         </div>
@@ -271,11 +271,11 @@ async function loadSummary() {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
         const { days, total } = await response.json();
-        if (total === null && days.every(({ energy }) => energy === null)) {
+        if (total === null) {
             showStatus(summaryStatus, 'No energy totals available for the last five days.');
             return;
         }
-        usageTotal.textContent = total === null ? 'Unavailable' : `${energyFormat.format(total)} kWh`;
+        usageTotal.textContent = `${energyFormat.format(total)} kWh`;
         summaryContent.hidden = false;
         drawDaysChart(days);
     } catch (error) {

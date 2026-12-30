@@ -1,8 +1,8 @@
 const { join } = require('node:path');
 const express = require('express');
 const cors = require('cors');
-const { readPower, readDailyEnergy } = require('./energy-store');
-const { fetchInterval, fetchStatus } = require('./meter');
+const { readPower, readEnergySummary } = require('./energy-store');
+const { fetchInterval } = require('./meter');
 const { isCalendarDate, localDate, shiftDate, dayStart, powerWindow } = require('./time-range');
 
 const app = express();
@@ -34,45 +34,13 @@ app.get('/data', (req, res) => {
     return res.json({ ...window, timeZone, readings });
 });
 
-async function fetchEnergyTotals(signal) {
-    const { ENERGY = {}, Time } = await fetchStatus(signal);
-    const { Yesterday, Today, Total } = ENERGY;
-    const totals = [Yesterday, Today, Total];
-    if (!totals.every(Number.isFinite)) throw new Error('Tasmota returned invalid energy totals');
-    return { totals, date: typeof Time === 'string' ? Time.slice(0, 10) : undefined };
-}
-
-app.get('/sum', async (req, res) => {
-    const signal = AbortSignal.timeout(5000);
-    try {
-        const { totals } = await fetchEnergyTotals(signal);
-        return res.json(totals);
-    } catch (error) {
-        console.error('Could not fetch energy totals:', error.message);
-        return res.sendStatus(signal.aborted ? 504 : 502);
-    }
+app.get('/sum', (req, res) => {
+    const { days, total } = readEnergySummary();
+    return res.json([days.at(-2).energy, days.at(-1).energy, total]);
 });
 
-app.get('/daily-energy', async (req, res) => {
-    const live = await fetchEnergyTotals(AbortSignal.timeout(5000)).catch(error => {
-        console.error('Could not fetch energy totals:', error.message);
-        return null;
-    });
-    const today = localDate(Date.now());
-    const history = readDailyEnergy(shiftDate(today, -4), today);
-    const currentMeter = live && (!isCalendarDate(live.date) || live.date === today) ? live.totals : null;
-    const days = [];
-    for (let offset = -4; offset <= 0; offset += 1) {
-        const date = shiftDate(today, offset);
-        const saved = history.get(date);
-        const liveEnergy = currentMeter?.[offset === 0 ? 1 : offset === -1 ? 0 : -1];
-        days.push({
-            date,
-            energy: liveEnergy ?? saved?.energy ?? null,
-            partial: liveEnergy !== undefined ? offset === 0 : saved?.complete === 0
-        });
-    }
-    return res.json({ days, total: live?.totals[2] ?? null });
+app.get('/daily-energy', (req, res) => {
+    return res.json(readEnergySummary());
 });
 
 const port = 8080;

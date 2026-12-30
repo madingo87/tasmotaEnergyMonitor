@@ -1,5 +1,5 @@
 const { setTimeout: sleep } = require('node:timers/promises');
-const { openWriter, prepareWrites, prune } = require('./energy-store');
+const { openWriter, prepareWrites, prune, readEnergySummary, readLatestPower } = require('./energy-store');
 const { fetchInterval, fetchStatus } = require('./meter');
 const { importHistory } = require('./import-history');
 const { HOUR, isCalendarDate, localDate } = require('./time-range');
@@ -25,14 +25,19 @@ function saveStatus(db, writes, status, now) {
 }
 
 async function main() {
-    const interval = fetchInterval();
     if (['-i', '--info'].includes(process.argv[2])) {
-        const { Time, ENERGY = {} } = await fetchStatus(AbortSignal.timeout(fetchTimeout));
-        const { TotalStartTime, Power, Total, Yesterday, Today } = ENERGY;
-        console.log(`Time: ${Time}, TotalStart: ${TotalStartTime}, Current Power: ${Power} W, Total: ${Total} kWh, Yesterday: ${Yesterday} kWh, Today: ${Today} kWh`);
+        const now = Date.now();
+        const reading = readLatestPower(now);
+        const { total } = readEnergySummary(now);
+        if (reading) {
+            console.log(`Latest stored power: ${reading.power} W at ${new Date(reading.recorded_at).toISOString()}`);
+        }
+        console.log(total === null ? 'No energy recorded over the last 5 days.' :
+            `Recorded energy over the last 5 days: ${total.toFixed(3)} kWh`);
         return;
     }
 
+    const interval = fetchInterval();
     const db = openWriter();
     await importHistory(db);
     prune(db);
