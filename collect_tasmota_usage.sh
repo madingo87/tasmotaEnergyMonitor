@@ -1,42 +1,58 @@
 #!/bin/bash
+set -e
 
-#https://tasmota.github.io/docs/Commands/#power-monitoring
-#energy=$(curl 'http://192.168.0.90/cm?cmnd=EnergyTotal')
-date=$(date +%Y-%m-%d)
-data_file="/home/martin/projects/energy_tool/data/energy_data_${date}.csv"
-sum_file="/home/martin/projects/energy_tool/data/energy_sum.csv"
+status_url=${TASMOTA_STATUS_URL:-'http://192.168.0.90/cm?cmnd=Status%208'}
 
-if [[ "$1" == "-i" || "$1" == "--info" ]]; then
-    status=$(curl -s 'http://192.168.0.90/cm?cmnd=Status%208')
-    jq -r '.StatusSNS | "Time: \(.Time), TotalStart: \(.ENERGY.TotalStartTime), Current Power: \(.ENERGY.Power) W, Total: \(.ENERGY.Total) kWh, Yesterday: \(.ENERGY.Yesterday) kWh, Today: \(.ENERGY.Today) kWh"' <<< $status
+fetch_status() {
+    curl --fail --silent --show-error --max-time 5 -- "$status_url"
+}
+
+if [[ "${1:-}" == "-i" || "${1:-}" == "--info" ]]; then
+    status=$(fetch_status)
+    jq -er '.StatusSNS | select(. != null) | "Time: \(.Time), TotalStart: \(.ENERGY.TotalStartTime), Current Power: \(.ENERGY.Power) W, Total: \(.ENERGY.Total) kWh, Yesterday: \(.ENERGY.Yesterday) kWh, Today: \(.ENERGY.Today) kWh"' <<< "$status"
     exit 0
 fi
 
-echo "Starting energy data collection..."
-echo "Time,TotalStartTime,Power,Total,Yesterday,Today" > $data_file
+data_dir=${DATA_DIR:-"$(dirname -- "$0")/data"}
+day=$(date +%Y-%m-%d)
+data_file="$data_dir/energy_data_${day}.csv"
+sum_file="$data_dir/energy_sum.csv"
 
-last_value=-1
-thresh=2
+mkdir -p -- "$data_dir"
+if [[ ! -s "$data_file" ]]; then
+    printf 'Time,Power\n' >> "$data_file"
+fi
+
+echo 'Starting energy data collection...'
+
 while true; do
-    status=$(curl -s 'http://192.168.0.90/cm?cmnd=Status%208')
+    if status=$(fetch_status) && sample=$(jq -er '
+        .StatusSNS
+        | select((.Time | strings | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"))
+            and (.ENERGY.Power | type == "number"))
+        | [.Time, .ENERGY.Power] | @csv
+    ' <<< "$status"); then
+        printf '%s\n' "$sample" >> "$data_file"
+    else
+        sample=''
+        echo 'Could not collect a valid Tasmota reading.' >&2
+    fi
 
-    # current_value=$(jq -r '.StatusSNS | "\(.ENERGY.Power)"' <<< $status)
-    # if [[ "$last_value" < "$thresh" ]] && [[ "$current_value" < "$thresh" ]] ; then
-    #     last_value=$current_value
-    #     sleep 1
-    #     echo "skip"
-    #     continue
-    # fi
-    last_value=$current_value
-
-    jq -r '.StatusSNS | "\(.Time),\(.ENERGY.Power)"' <<< $status >> $data_file
     currenttime=$(date +%H:%M)
     if [[ "$currenttime" > "17:30" ]]; then
-        # echo "Time,TotalStartTime,Power,Total,Yesterday,Today" > $sum_file
-        jq -r '.StatusSNS | "\(.Time),\(.ENERGY.TotalStartTime),\(.ENERGY.Total),\(.ENERGY.Yesterday),\(.ENERGY.Today)"' <<< $status >> $sum_file
-        echo "EOD -> Shutting down collector now!"
+        if [[ -z "$sample" ]] || ! summary=$(jq -er '
+            .StatusSNS | .ENERGY as $energy
+            | select(($energy.TotalStartTime | type == "string" and length > 0)
+                and ([$energy.Total, $energy.Yesterday, $energy.Today] | all(type == "number")))
+            | [.Time, $energy.TotalStartTime, $energy.Total, $energy.Yesterday, $energy.Today] | @csv
+        ' <<< "$status"); then
+            echo 'Could not collect a valid end-of-day Tasmota summary.' >&2
+            exit 1
+        fi
+        printf '%s\n' "$summary" >> "$sum_file"
+        echo 'End of day. Stopping collection.'
         exit 0
     fi
-    
+
     sleep 5
 done

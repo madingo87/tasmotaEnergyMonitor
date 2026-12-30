@@ -1,78 +1,68 @@
+const { createReadStream } = require('node:fs');
+const { join } = require('node:path');
+const { pipeline } = require('node:stream/promises');
 const express = require('express');
 const cors = require('cors');
-const path = require('path');
-const fs = require('fs');
-const { parse } = require("csv-parse");
+const { parse } = require('csv-parse');
 
 const app = express();
-let corsOptions = {
-   origin : ['*'],
-}
-app.use(cors(corsOptions));
+const dataDir = process.env.DATA_DIR || join(__dirname, 'data');
+const statusUrl = process.env.TASMOTA_STATUS_URL || 'http://192.168.0.90/cm?cmnd=Status%208';
 
-app.get('/', (req, res, next) => {
-    res.sendFile(path.join(__dirname,'data-usage.html'));
-})
+app.use(cors({ origin: ['*'] }));
 
-app.get('/data', (req, res, next) => {
-    const energyData = [];
-    const file = path.join(__dirname,"data","energy_data_"+req.query.date+".csv");
-    if (fs.existsSync(file)) {
-        fs.createReadStream(file)
-            .pipe(parse({ delimiter: ",", from_line: 2 }))
-            .on("data", function (row) {
-                energyData.push(row);
-            })
-            .on("end", function () {
-                return res.send(energyData);
-            })
-            .on("error", function (error) {
-                console.error(error.message);
-            });
+app.get('/', (req, res) => {
+    res.sendFile(join(__dirname, 'data-usage.html'));
+});
+
+app.get('/data', async (req, res) => {
+    const { date } = req.query;
+    if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+        new Date(`${date}T00:00:00Z`).toJSON()?.slice(0, 10) !== date) {
+        return res.sendStatus(400);
     }
-    else {
-        console.error("File "+file+" not found");
-        res.sendStatus(404);
-    }
-})
 
-app.get('/sum', (req, res) => {
-    const energyData = [];
-    // const file = path.join(__dirname,"data","energy_sum_"+req.query.date+".csv");
-    // if (fs.existsSync(file)) {
-    //     fs.createReadStream(file)
-    //         .pipe(parse({ delimiter: ",", from_line: 2 }))
-    //         .on("data", function (row) {
-    //             energyData.push(row);
-    //         })
-    //         .on("end", function () {
-    //             return res.send(energyData);
-    //         })
-    //         .on("error", function (error) {
-    //             console.error(error.message);
-    //         });
-    // }
-    // else {
-    //     console.error("File "+file+" not found");
-    //     res.sendStatus(404);
-    // }
-    fetch('http://192.168.0.90/cm?cmnd=Status%208')
-    .then(result => {
-        return result.json();
-    })
-    .then(json => {
-        data = []
-        data[0] = json["StatusSNS"]["ENERGY"]["Yesterday"];
-        data[1] = json["StatusSNS"]["ENERGY"]["Today"];
-        data[2] = json["StatusSNS"]["ENERGY"]["Total"];
-        return res.send(data);
-    })
-    .catch(err => { 
-        console.error("Error: "+err);
-    });
-})
+    const file = join(dataDir, `energy_data_${date}.csv`);
+    const rows = [];
+    try {
+        await pipeline(createReadStream(file), parse({ from_line: 2 }), async (records) => {
+            for await (const row of records) {
+                rows.push(row);
+            }
+        });
+        return res.json(rows);
+    } catch (error) {
+        if (error.code === 'ENOENT') {
+            return res.sendStatus(404);
+        }
+        console.error('Could not read energy readings:', error.message);
+        return res.sendStatus(500);
+    }
+});
+
+app.get('/sum', async (req, res) => {
+    const signal = AbortSignal.timeout(5000);
+    try {
+        const response = await fetch(statusUrl, { signal });
+        if (!response.ok) {
+            await response.body?.cancel();
+            throw new Error(`Tasmota returned HTTP ${response.status}`);
+        }
+
+        const status = await response.json();
+        const { Yesterday, Today, Total } = status?.StatusSNS?.ENERGY ?? {};
+        const totals = [Yesterday, Today, Total];
+        if (!totals.every(Number.isFinite)) {
+            throw new Error('Tasmota returned invalid energy totals');
+        }
+        return res.json(totals);
+    } catch (error) {
+        console.error('Could not fetch energy totals:', error.message);
+        return res.sendStatus(signal.aborted ? 504 : 502);
+    }
+});
 
 const port = 8080;
 app.listen(port, () => {
-    console.log("listening on "+port);
-})
+    console.log(`listening on ${port}`);
+});
