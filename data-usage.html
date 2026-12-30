@@ -20,28 +20,46 @@
             <div class="col-12 col-lg-8">
                 <section class="card shadow-sm" aria-labelledby="usage_heading">
                     <div class="card-body p-3 p-md-4">
-                        <div class="d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-3 mb-4">
+                        <div class="d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-3 mb-3">
                             <h2 class="h5 mb-0" id="usage_heading">Power over time</h2>
                             <div class="input-group input-group-sm w-auto">
                                 <label class="input-group-text" for="selected_date">Reading date</label>
                                 <input class="form-control" type="date" id="selected_date">
                             </div>
                         </div>
+                        <div class="d-flex flex-wrap gap-2 mb-3">
+                            <div class="input-group input-group-sm w-auto">
+                                <label class="input-group-text" for="usage_range">Time range</label>
+                                <select class="form-select" id="usage_range">
+                                    <option value="since-6">Since 6 a.m.</option>
+                                    <option value="2h">Last 2 hours</option>
+                                    <option value="12h">Last 12 hours</option>
+                                    <option value="24h">Last 24 hours</option>
+                                    <option value="48h">Last 48 hours</option>
+                                    <option value="1h">Last 60 minutes</option>
+                                    <option value="day">Full day</option>
+                                </select>
+                            </div>
+                            <button class="btn btn-outline-secondary btn-sm" type="button" id="zoom_in" disabled>Zoom in</button>
+                            <button class="btn btn-outline-secondary btn-sm" type="button" id="reset_zoom" disabled>Reset zoom</button>
+                        </div>
                         <p class="text-body-secondary mb-0" id="usage_status" role="status" hidden></p>
                         <div class="ratio ratio-16x9" id="usage_plot" hidden>
-                            <canvas id="data_usage" role="img" aria-label="Power readings in watts by time of day"></canvas>
+                            <canvas id="data_usage" role="img" aria-label="Power readings in watts by time"
+                                aria-describedby="zoom_hint" style="touch-action: pan-y"></canvas>
                         </div>
+                        <p class="small text-body-secondary mt-2 mb-0" id="zoom_hint" hidden>Drag across the chart to zoom into a time range.</p>
                     </div>
                 </section>
             </div>
             <div class="col-12 col-md-6 col-lg-4">
                 <section class="card shadow-sm" aria-labelledby="summary_heading">
                     <div class="card-body p-3 p-md-4">
-                        <h2 class="h5 mb-3" id="summary_heading">Today vs. yesterday</h2>
+                        <h2 class="h5 mb-3" id="summary_heading">Energy over the last 5 days</h2>
                         <p class="text-body-secondary mb-0" id="summary_status" role="status" hidden></p>
                         <div id="summary_content" hidden>
                             <div class="ratio ratio-4x3">
-                                <canvas id="usage_days" role="img" aria-label="Yesterday and today energy use in kilowatt-hours"></canvas>
+                                <canvas id="usage_days" role="img" aria-label="Daily energy use in kilowatt-hours over the last five days"></canvas>
                             </div>
                             <div class="border-top mt-3 pt-3">
                                 <div class="small text-body-secondary">Total energy since monitoring began</div>
@@ -59,40 +77,79 @@ const green = "#83cc54";
 const blue = "#2b5797";
 const orange = "#f9a825";
 const energyFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
+const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'numeric', day: 'numeric', timeZone: 'UTC' });
 
-function drawUsageChart(usageValues) {
+const zoomSelection = {
+    id: 'zoomSelection',
+    afterDraw({ ctx, chartArea }) {
+        if (!drag) return;
+        const left = Math.min(drag.start, drag.end);
+        const width = Math.abs(drag.end - drag.start);
+        const height = chartArea.bottom - chartArea.top;
+        ctx.save();
+        ctx.fillStyle = 'rgba(43, 87, 151, 0.18)';
+        ctx.fillRect(left, chartArea.top, width, height);
+        ctx.restore();
+    }
+};
+
+function drawUsageChart({ readings, start, end, timeZone }) {
+    const dateFormat = new Intl.DateTimeFormat(undefined, { timeZone, month: 'numeric', day: 'numeric' });
+    const spansDates = dateFormat.format(start) !== dateFormat.format(end - 1) || end - start >= 86_400_000;
+    const tickFormat = new Intl.DateTimeFormat(undefined, {
+        timeZone,
+        ...(spansDates ? { month: 'numeric', day: 'numeric' } : {}),
+        hour: '2-digit',
+        minute: '2-digit',
+        ...(end - start < 300_000 ? { second: '2-digit' } : {})
+    });
+    const readingFormat = new Intl.DateTimeFormat(undefined, {
+        timeZone, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit'
+    });
+    const points = [];
+    for (const [x, y, separated] of readings) {
+        if (separated) points.push({ x: (points.at(-1).x + x) / 2, y: null });
+        points.push({ x, y });
+    }
+
     return new Chart("data_usage", {
         type: "line",
+        plugins: [zoomSelection],
         data: {
-            labels: usageValues.map(([time]) => time),
             datasets: [{
                 label: "Power (W)",
-                data: usageValues.map(([, power]) => Number(power)),
+                data: points,
                 borderColor: green,
                 backgroundColor: "rgba(131, 204, 84, 0.18)",
                 borderWidth: 2,
                 fill: true,
-                pointRadius: 0,
+                spanGaps: false,
+                pointRadius: ({ dataIndex }) => points.length <= 120 ||
+                    (points[dataIndex - 1]?.y == null && points[dataIndex + 1]?.y == null) ? 2 : 0,
                 pointHoverRadius: 4
             }]
         },
         options: {
             maintainAspectRatio: false,
-            interaction: { mode: "index", intersect: false },
+            animation: false,
+            parsing: false,
+            normalized: true,
+            interaction: { mode: "nearest", axis: "x", intersect: false },
             plugins: {
-                legend: { display: false }
+                legend: { display: false },
+                tooltip: { callbacks: { title: ([point]) => readingFormat.format(point.parsed.x) } }
             },
             scales: {
                 x: {
+                    type: "linear",
+                    min: start,
+                    max: end,
                     grid: { display: false },
                     ticks: {
                         autoSkip: true,
                         maxTicksLimit: 8,
                         maxRotation: 0,
-                        callback(value) {
-                            const label = this.getLabelForValue(value);
-                            return label.match(/\d{2}:\d{2}/)?.[0] ?? label;
-                        }
+                        callback: value => tickFormat.format(value)
                     }
                 },
                 y: {
@@ -104,24 +161,29 @@ function drawUsageChart(usageValues) {
     });
 }
 
-function drawDaysChart(summaryValues) {
-    const [yesterday, today] = summaryValues;
-
+function drawDaysChart(days) {
     return new Chart("usage_days", {
         type: "bar",
         data: {
-            labels: ["Yesterday", "Today"],
+            labels: days.map(({ date }, index) => index === days.length - 1 ? "Today" : dayFormat.format(new Date(date))),
             datasets: [{
                 label: "Energy (kWh)",
-                backgroundColor: [blue, orange],
-                data: [yesterday, today],
+                backgroundColor: days.map(({ partial }) => partial ? orange : blue),
+                data: days.map(({ energy }) => energy),
                 maxBarThickness: 48
             }]
         },
         options: {
             maintainAspectRatio: false,
             plugins: {
-                legend: { display: false }
+                legend: { display: false },
+                tooltip: {
+                    callbacks: {
+                        afterLabel({ dataIndex }) {
+                            return days[dataIndex].partial ? "Total at last reading" : "";
+                        }
+                    }
+                }
             },
             scales: {
                 x: { grid: { display: false } },
@@ -135,35 +197,64 @@ function drawDaysChart(summaryValues) {
 }
 
 const dateInput = document.getElementById('selected_date');
+const rangeInput = document.getElementById('usage_range');
+const canvas = document.getElementById('data_usage');
 const usagePlot = document.getElementById('usage_plot');
+const zoomIn = document.getElementById('zoom_in');
+const resetZoom = document.getElementById('reset_zoom');
+const zoomHint = document.getElementById('zoom_hint');
 const summaryContent = document.getElementById('summary_content');
 const usageTotal = document.getElementById('usage_total');
 const usageStatus = document.getElementById('usage_status');
 const summaryStatus = document.getElementById('summary_status');
-let currentRequest;
-let charts = [];
+let usageRequest;
+let usageChart;
+let usageAnchor;
+let drag;
 
 function showStatus(element, message = '') {
     element.textContent = message;
     element.hidden = !message;
 }
 
-async function loadUsage(date, signal) {
+async function loadUsage(bounds) {
+    usageRequest?.abort();
+    usageRequest = new AbortController();
+    const { signal } = usageRequest;
+    usageChart?.destroy();
+    usageChart = undefined;
+    drag = undefined;
+    usagePlot.hidden = true;
+    zoomHint.hidden = true;
+    zoomIn.disabled = true;
+    resetZoom.disabled = !bounds;
+    showStatus(usageStatus, 'Loading readings…');
+
+    const query = new URLSearchParams({ range: rangeInput.value });
+    if (dateInput.value) query.set('date', dateInput.value);
+    if (bounds) {
+        query.set('start', bounds.start);
+        query.set('end', bounds.end);
+        query.set('anchor', usageAnchor);
+    }
+
     try {
-        const response = await fetch(`/data?${new URLSearchParams({ date })}`, { signal });
-        if (response.status === 404) {
-            if (!signal.aborted) showStatus(usageStatus, 'No readings for this date.');
-            return;
-        }
+        const response = await fetch(`/data?${query}`, { signal });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
-        const readings = await response.json();
+        const result = await response.json();
         if (signal.aborted) return;
-        if (readings.length) {
+        dateInput.value = result.date;
+        dateInput.max = result.today;
+        usageAnchor = result.anchor;
+        if (result.readings.length) {
+            showStatus(usageStatus);
             usagePlot.hidden = false;
-            charts.push(drawUsageChart(readings));
+            zoomHint.hidden = false;
+            usageChart = drawUsageChart(result);
+            zoomIn.disabled = result.end - result.start < 2000;
         } else {
-            showStatus(usageStatus, 'No readings for this date.');
+            showStatus(usageStatus, 'No readings in this time range.');
         }
     } catch (error) {
         if (!signal.aborted) {
@@ -174,49 +265,82 @@ async function loadUsage(date, signal) {
     }
 }
 
-async function loadSummary(signal) {
+async function loadSummary() {
     try {
-        const response = await fetch('/sum', { signal });
+        const response = await fetch('/daily-energy');
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
-        const totals = await response.json();
-        if (signal.aborted) return;
-        usageTotal.textContent = `${energyFormat.format(totals[2])} kWh`;
-        summaryContent.hidden = false;
-        charts.push(drawDaysChart(totals));
-    } catch (error) {
-        if (!signal.aborted) {
-            summaryContent.hidden = true;
-            console.error('Could not load the live summary:', error);
-            showStatus(summaryStatus, 'Live summary unavailable.');
+        const { days, total } = await response.json();
+        if (total === null && days.every(({ energy }) => energy === null)) {
+            showStatus(summaryStatus, 'No energy totals available for the last five days.');
+            return;
         }
+        usageTotal.textContent = total === null ? 'Unavailable' : `${energyFormat.format(total)} kWh`;
+        summaryContent.hidden = false;
+        drawDaysChart(days);
+    } catch (error) {
+        summaryContent.hidden = true;
+        console.error('Could not load the energy summary:', error);
+        showStatus(summaryStatus, 'Energy summary unavailable.');
     }
 }
 
-function loadDashboard() {
-    currentRequest?.abort();
-    currentRequest = new AbortController();
-    for (const chart of charts) chart.destroy();
-    charts = [];
-    usagePlot.hidden = true;
-    summaryContent.hidden = true;
-    showStatus(usageStatus);
-    showStatus(summaryStatus);
-
-    const date = dateInput.value;
-    if (date) {
-        loadUsage(date, currentRequest.signal);
-    } else {
-        showStatus(usageStatus, 'Choose a reading date.');
-    }
-    loadSummary(currentRequest.signal);
+function zoomTo(start, end) {
+    const scale = usageChart.scales.x;
+    start = Math.max(scale.min, Math.ceil(start));
+    end = Math.min(scale.max, Math.floor(end));
+    if (end - start >= 1000) loadUsage({ start, end });
 }
 
-const now = new Date();
-dateInput.value = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
-    .map((part) => String(part).padStart(2, '0')).join('-');
-dateInput.addEventListener('change', loadDashboard);
-loadDashboard();
+function chartPixel(event) {
+    const rect = canvas.getBoundingClientRect();
+    return (event.clientX - rect.left) * usageChart.width / rect.width;
+}
+
+canvas.addEventListener('pointerdown', event => {
+    if (!usageChart || !event.isPrimary || event.button !== 0) return;
+    const x = chartPixel(event);
+    const { left, right, top, bottom } = usageChart.chartArea;
+    const y = event.clientY - canvas.getBoundingClientRect().top;
+    if (x < left || x > right || y < top || y > bottom) return;
+    drag = { start: x, end: x, pointer: event.pointerId };
+    canvas.setPointerCapture(event.pointerId);
+});
+
+canvas.addEventListener('pointermove', event => {
+    if (!drag || drag.pointer !== event.pointerId) return;
+    const { left, right } = usageChart.chartArea;
+    drag.end = Math.min(right, Math.max(left, chartPixel(event)));
+    usageChart.draw();
+});
+
+canvas.addEventListener('pointerup', event => {
+    if (!drag || drag.pointer !== event.pointerId) return;
+    const left = Math.min(drag.start, drag.end);
+    const right = Math.max(drag.start, drag.end);
+    drag = undefined;
+    usageChart.draw();
+    if (right - left < 8) return;
+    const scale = usageChart.scales.x;
+    zoomTo(scale.getValueForPixel(left), scale.getValueForPixel(right));
+});
+
+canvas.addEventListener('lostpointercapture', event => {
+    if (!drag || drag.pointer !== event.pointerId) return;
+    drag = undefined;
+    usageChart.draw();
+});
+
+zoomIn.addEventListener('click', () => {
+    const { min, max } = usageChart.scales.x;
+    const margin = (max - min) / 4;
+    zoomTo(min + margin, max - margin);
+});
+resetZoom.addEventListener('click', () => loadUsage());
+dateInput.addEventListener('change', () => loadUsage());
+rangeInput.addEventListener('change', () => loadUsage());
+loadUsage();
+loadSummary();
 </script>
 </body>
 </html>

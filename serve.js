@@ -1,13 +1,13 @@
-const { createReadStream } = require('node:fs');
 const { join } = require('node:path');
-const { pipeline } = require('node:stream/promises');
 const express = require('express');
 const cors = require('cors');
-const { parse } = require('csv-parse');
+const { readPower, readDailyEnergy } = require('./energy-store');
+const { fetchInterval, fetchStatus } = require('./meter');
+const { isCalendarDate, localDate, shiftDate, dayStart, powerWindow } = require('./time-range');
 
 const app = express();
-const dataDir = process.env.DATA_DIR || join(__dirname, 'data');
-const statusUrl = process.env.TASMOTA_STATUS_URL || 'http://192.168.0.90/cm?cmnd=Status%208';
+const gapThreshold = Math.max(30_000, fetchInterval() * 3);
+const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 app.use(cors({ origin: ['*'] }));
 
@@ -15,51 +15,64 @@ app.get('/', (req, res) => {
     res.sendFile(join(__dirname, 'data-usage.html'));
 });
 
-app.get('/data', async (req, res) => {
-    const { date } = req.query;
-    if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
-        new Date(`${date}T00:00:00Z`).toJSON()?.slice(0, 10) !== date) {
-        return res.sendStatus(400);
+app.get('/data', (req, res) => {
+    const { date, range, start, end, anchor } = req.query;
+    const now = Date.now();
+    if (range === undefined && start === undefined && end === undefined) {
+        if (!isCalendarDate(date)) return res.sendStatus(400);
+        const rows = readPower(dayStart(date), dayStart(shiftDate(date, 1)), now, gapThreshold, true);
+        if (!rows.length) return res.sendStatus(404);
+        return res.json(rows.map(([time, power]) => {
+            const clock = new Date(time).toTimeString().slice(0, 8);
+            return [`${localDate(time)}T${clock}`, String(power)];
+        }));
     }
 
-    const file = join(dataDir, `energy_data_${date}.csv`);
-    const rows = [];
-    try {
-        await pipeline(createReadStream(file), parse({ from_line: 2 }), async (records) => {
-            for await (const row of records) {
-                rows.push(row);
-            }
-        });
-        return res.json(rows);
-    } catch (error) {
-        if (error.code === 'ENOENT') {
-            return res.sendStatus(404);
-        }
-        console.error('Could not read energy readings:', error.message);
-        return res.sendStatus(500);
-    }
+    const window = powerWindow({ date, range, start, end, anchor }, now);
+    if (!window) return res.sendStatus(400);
+    const readings = readPower(window.start, window.end, now, gapThreshold);
+    return res.json({ ...window, timeZone, readings });
 });
+
+async function fetchEnergyTotals(signal) {
+    const { ENERGY = {}, Time } = await fetchStatus(signal);
+    const { Yesterday, Today, Total } = ENERGY;
+    const totals = [Yesterday, Today, Total];
+    if (!totals.every(Number.isFinite)) throw new Error('Tasmota returned invalid energy totals');
+    return { totals, date: typeof Time === 'string' ? Time.slice(0, 10) : undefined };
+}
 
 app.get('/sum', async (req, res) => {
     const signal = AbortSignal.timeout(5000);
     try {
-        const response = await fetch(statusUrl, { signal });
-        if (!response.ok) {
-            await response.body?.cancel();
-            throw new Error(`Tasmota returned HTTP ${response.status}`);
-        }
-
-        const status = await response.json();
-        const { Yesterday, Today, Total } = status?.StatusSNS?.ENERGY ?? {};
-        const totals = [Yesterday, Today, Total];
-        if (!totals.every(Number.isFinite)) {
-            throw new Error('Tasmota returned invalid energy totals');
-        }
+        const { totals } = await fetchEnergyTotals(signal);
         return res.json(totals);
     } catch (error) {
         console.error('Could not fetch energy totals:', error.message);
         return res.sendStatus(signal.aborted ? 504 : 502);
     }
+});
+
+app.get('/daily-energy', async (req, res) => {
+    const live = await fetchEnergyTotals(AbortSignal.timeout(5000)).catch(error => {
+        console.error('Could not fetch energy totals:', error.message);
+        return null;
+    });
+    const today = localDate(Date.now());
+    const history = readDailyEnergy(shiftDate(today, -4), today);
+    const currentMeter = live && (!isCalendarDate(live.date) || live.date === today) ? live.totals : null;
+    const days = [];
+    for (let offset = -4; offset <= 0; offset += 1) {
+        const date = shiftDate(today, offset);
+        const saved = history.get(date);
+        const liveEnergy = currentMeter?.[offset === 0 ? 1 : offset === -1 ? 0 : -1];
+        days.push({
+            date,
+            energy: liveEnergy ?? saved?.energy ?? null,
+            partial: liveEnergy !== undefined ? offset === 0 : saved?.complete === 0
+        });
+    }
+    return res.json({ days, total: live?.totals[2] ?? null });
 });
 
 const port = 8080;

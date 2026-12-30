@@ -4,15 +4,19 @@ services:
     ports:
       - "9091:8080"
     environment:
+      DATA_FETCH_INTERVAL: ${DATA_FETCH_INTERVAL:-5}
       TASMOTA_STATUS_URL: ${TASMOTA_STATUS_URL:-}
+      TZ: ${TZ:-Europe/Berlin}
     volumes:
-      - ./data:/app/data:ro
+      - ./data:/app/data
 
   tasmota-collector:
     build: .
-    command: ["bash", "/app/collect_tasmota_usage.sh"]
+    command: ["node", "/app/collect.js"]
     init: true
+    restart: unless-stopped
     environment:
+      DATA_FETCH_INTERVAL: ${DATA_FETCH_INTERVAL:-5}
       TASMOTA_STATUS_URL: ${TASMOTA_STATUS_URL:-}
       TZ: ${TZ:-Europe/Berlin}
     volumes:
